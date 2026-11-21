@@ -116,6 +116,8 @@ int oot_ps3_debug_test_count(void);            /* ps3_debug_game.c: test cases *
 const char* oot_ps3_debug_test_name(int index);
 const char* oot_ps3_debug_test_check(int index);
 int oot_ps3_debug_run_test(int index);         /* ps3_test_runner.c */
+int oot_ps3_test_shots_enabled(void);           /* ps3_test_runner.c */
+void oot_ps3_test_shots_set_enabled(int on);
 int oot_ps3_debug_run_all_tests(void);
 void oot_ps3_debug_stop_tests(void);
 int oot_ps3_test_running(void);
@@ -292,7 +294,7 @@ static void Rasterize(void) {
 }
 
 /* ---- pages ---- */
-enum { ITEM_RUNALL, ITEM_TESTS, ITEM_HUD, ITEM_WARP, ITEM_CUTSCENE, ITEM_ITEMS, ITEM_AGE, ITEM_RESET, ITEM_TRACE, ITEM_MIXER, ITEM_FPS, ITEM_RES, ITEM_TNL, ITEM_THREAD, ITEM_TRIFAST, ITEM_MARK, ITEM_SHOT, ITEM_CLOSE, ITEM_COUNT };
+enum { ITEM_RUNALL, ITEM_TESTS, ITEM_SHOTS, ITEM_HUD, ITEM_WARP, ITEM_CUTSCENE, ITEM_ITEMS, ITEM_AGE, ITEM_RESET, ITEM_TRACE, ITEM_MIXER, ITEM_FPS, ITEM_RES, ITEM_TNL, ITEM_THREAD, ITEM_TRIFAST, ITEM_MARK, ITEM_SHOT, ITEM_CLOSE, ITEM_COUNT };
 
 /* Resolution: native by default, USRDIR/res720 forces 720p (rsx_screen.c, read at boot). */
 static int sRes720 = -1;
@@ -327,6 +329,7 @@ static void PerfLines(int row) {
 static void BuildMain(void) {
     static const char* const kLabels[ITEM_COUNT] = {
         "Run ALL tests (automatic, report + screenshots)", "Test cases (reported problems)...",
+        "Test screenshots",
         "Performance HUD while playing", "Warp to area...", "Play a cutscene...", "Give items...",
         "Switch Link's age (child / adult)", "Reset game (title screen)", "Log files (crash reports)",
         "Audio mixer", "Frame rate",
@@ -343,6 +346,7 @@ static void BuildMain(void) {
         char value[16] = "";
         switch (i) {
             case ITEM_HUD: snprintf(value, sizeof(value), "[%s]", sHud ? "ON" : "OFF"); break;
+            case ITEM_SHOTS: snprintf(value, sizeof(value), "[%s]", oot_ps3_test_shots_enabled() ? "ON" : "OFF"); break;
             case ITEM_RUNALL: snprintf(value, sizeof(value), "%s", oot_ps3_test_running() ? "[RUNNING]" : ""); break;
             case ITEM_TRACE: snprintf(value, sizeof(value), "[%s]", oot_ps3_trace_enabled() ? "ON" : "OFF"); break;
             case ITEM_FPS: {
@@ -365,6 +369,7 @@ static void BuildMain(void) {
     if (sSel == ITEM_RUNALL) Line(6 + ITEM_COUNT + 1, COL_DIM, oot_ps3_test_running() ? "  (X: stop the run)"
                                                                        : "  (~6 min; don't touch the pad; report in USRDIR/tests)");
     if (sSel == ITEM_AGE) Line(6 + ITEM_COUNT + 1, COL_DIM, "  (reloads the area as the other age)");
+    if (sSel == ITEM_SHOTS) Line(6 + ITEM_COUNT + 1, COL_DIM, "  (OFF: tests never take screenshots; remembered)");
     if (sSel == ITEM_SHOT) Line(6 + ITEM_COUNT + 1, COL_DIM, "  (saved in USRDIR and on the USB drive)");
     if (sSel == ITEM_FPS) Line(6 + ITEM_COUNT + 1, COL_DIM, "  (auto: 60, steady 30 when heavy; unlocked may tear)");
     if (sSel == ITEM_RES) Line(6 + ITEM_COUNT + 1, COL_DIM, "  (native = 1080p on a 1080p TV; restart the game to apply)");
@@ -525,10 +530,22 @@ static void WriteScreenshot(void) {
     oot_ps3_early_trace(msg);
 }
 
+/* A warp, cutscene, age switch or reset chosen by hand ends a running test: otherwise
+ * the test's timed steps (screenshots) carry on in whatever area the player is in. */
+static void StopTestsForManualAction(void) {
+    if (!oot_ps3_test_running()) return;
+    oot_ps3_debug_stop_tests();
+    oot_ps3_early_trace("trace: test run stopped (manual debug menu action)");
+}
+
 static void Activate(void) {
     char msg[80];
     switch (sSel) {
         case ITEM_HUD: sHud = !sHud; break;
+        case ITEM_SHOTS:
+            oot_ps3_test_shots_set_enabled(!oot_ps3_test_shots_enabled());
+            SetStatus(oot_ps3_test_shots_enabled() ? "Test screenshots ON" : "Test screenshots OFF (saved)");
+            break;
         case ITEM_RUNALL:
             if (oot_ps3_test_running()) {
                 oot_ps3_debug_stop_tests();
@@ -551,6 +568,7 @@ static void Activate(void) {
             SetStatus("Audio mixer switched (takes effect at once)");
             break;
         case ITEM_RESET:
+            StopTestsForManualAction();
             if (oot_ps3_debug_reset_to_title()) {
                 SetStatus("Resetting...");
                 sOpen = 0;
@@ -575,6 +593,7 @@ static void Activate(void) {
             oot_ps3_tnl_set_requested(oot_ps3_tnl_requested() != 0 ? 0 : 6);
             break;
         case ITEM_AGE:
+            StopTestsForManualAction();
             if (oot_ps3_debug_switch_age()) {
                 SetStatus("Switching age...");
                 sOpen = 0;
@@ -663,6 +682,7 @@ int oot_ps3_debug_input(unsigned int buttons) {
                     sCsAge = (sCsAge >= 0 ? sCsAge : oot_ps3_debug_cutscene_age(*sel)) ^ 1;
                 if (pressed & DBG_BTN_CROSS) {
                     int ok = 0;
+                    if (page == PAGE_WARP || page == PAGE_CUTSCENE) StopTestsForManualAction();
                     if (page == PAGE_WARP) ok = oot_ps3_debug_warp(*sel);
                     else if (page == PAGE_TESTS) ok = oot_ps3_debug_run_test(*sel);
                     else if (page == PAGE_CUTSCENE)

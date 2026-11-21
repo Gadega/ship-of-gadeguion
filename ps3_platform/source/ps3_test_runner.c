@@ -416,12 +416,38 @@ static int ScreenBox(const Vec3f* projected, f32 w, f32 half, f32* box) {
     return u > -0.2f && u < 1.2f && v > -0.2f && v < 1.2f;
 }
 
+/* Debug menu "Test screenshots": OFF = tests never take screenshots (remembered in
+ * USRDIR/test_shots_off). Probes and the report still run; pixel checks report no data. */
+#define PS3_TEST_SHOTS_OFF_FILE "/dev_hdd0/game/OOTP30048/USRDIR/test_shots_off"
+static int sShotsOn = -1;
+int oot_ps3_test_shots_enabled(void) {
+    if (sShotsOn < 0) {
+        FILE* f = fopen(PS3_TEST_SHOTS_OFF_FILE, "rb");
+        sShotsOn = f == NULL;
+        if (f != NULL) fclose(f);
+    }
+    return sShotsOn;
+}
+void oot_ps3_test_shots_set_enabled(int on) {
+    sShotsOn = on ? 1 : 0;
+    if (on) remove(PS3_TEST_SHOTS_OFF_FILE);
+    else {
+        FILE* f = fopen(PS3_TEST_SHOTS_OFF_FILE, "wb");
+        if (f != NULL) fclose(f);
+    }
+    oot_ps3_early_trace(on ? "trace: test screenshots ON" : "trace: test screenshots OFF (USRDIR/test_shots_off)");
+}
+
 static void Shot(PlayState* play, const char* tag, int alt) {
     char hdd[200], usb[240], line[160], ptag[48];
     const Ps3TestCase* t = &kPs3TestList[sCur];
     f32 box[4] = { 0, 0, 0, 0 };
     int haveBox = 0;
     ++sShotNo;
+    if (!oot_ps3_test_shots_enabled()) {
+        Report("  screenshot %d skipped (test screenshots are OFF in the debug menu)", sShotNo);
+        return;
+    }
     snprintf(hdd, sizeof(hdd), "%s/%02d_%s_%s%d.png", sRunDir, sRunPos + 1, t->slug, tag, sShotNo);
     usb[0] = '\0';
     if (sUsbRunDir[0]) snprintf(usb, sizeof(usb), "%s/%02d_%s_%s%d.png", sUsbRunDir, sRunPos + 1, t->slug, tag, sShotNo);
