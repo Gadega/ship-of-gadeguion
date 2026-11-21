@@ -497,6 +497,8 @@ static void* vpTnlCode;
 static int sCurrentVp = -1; /* 0 = pass-through (CPU path), 1 = T&L */
 enum { TNL_MAX_RECORDS = 65536 };
 static uint8_t* tnlRecords[2];
+static uint32_t sTnlLocation = GCM_LOCATION_RSX; /* where tnlRecords live */
+void* oot_ps3_rsx_host_alloc(unsigned int size, unsigned int align); /* rsx_screen.c */
 static uint32_t tnlCursor;
 static int sCullEnabled;
 static unsigned int sTnlDraws, sTnlVerts, sTnlVpSwitches, sCpuDraws, sTnlConstUploads;
@@ -631,8 +633,26 @@ static int gpu_prepare(void) {
     rsxVertexProgramGetUCode(vpTnlAttrProbe, &vpTnlAttrProbeCode, &bytes);
     vpTnl = vpTnlMain;
     vpTnlCode = vpTnlMainCode;
-    tnlRecords[0] = (uint8_t*)rsxMemalign(128, TNL_MAX_RECORDS * 16);
-    tnlRecords[1] = (uint8_t*)rsxMemalign(128, TNL_MAX_RECORDS * 16);
+    /* GPU-path vertex records: RSX-visible main memory (oot_ps3_rsx_host_alloc), so the
+     * CPU's copies run at cached-memory speed; USRDIR/tnl_vram = RSX local memory (old). */
+    {
+        FILE* vram = fopen("/dev_hdd0/game/OOTP30048/USRDIR/tnl_vram", "rb");
+        tnlRecords[0] = tnlRecords[1] = NULL;
+        if (vram != NULL) fclose(vram);
+        else {
+            tnlRecords[0] = (uint8_t*)oot_ps3_rsx_host_alloc(TNL_MAX_RECORDS * 16, 128);
+            tnlRecords[1] = (uint8_t*)oot_ps3_rsx_host_alloc(TNL_MAX_RECORDS * 16, 128);
+        }
+        if (tnlRecords[0] != NULL && tnlRecords[1] != NULL) {
+            sTnlLocation = GCM_LOCATION_CELL; /* main memory */
+            oot_ps3_early_trace("rsx-init: GPU-path vertex records in main memory (USRDIR/tnl_vram = RSX memory)");
+        } else {
+            tnlRecords[0] = (uint8_t*)rsxMemalign(128, TNL_MAX_RECORDS * 16);
+            tnlRecords[1] = (uint8_t*)rsxMemalign(128, TNL_MAX_RECORDS * 16);
+            sTnlLocation = GCM_LOCATION_RSX;
+            oot_ps3_early_trace("rsx-init: GPU-path vertex records in RSX memory");
+        }
+    }
     if (!tnlRecords[0] || !tnlRecords[1]) vpTnl = NULL; /* GPU path unavailable; CPU path still works */
     prepared = 1;
     { const uint8_t white[4] = { 255, 255, 255, 255 };
@@ -1815,13 +1835,13 @@ int oot_ps3_rsx_tnl_draw(const void* records, uint32_t count, float* consts, int
         rsxAddressToOffset(sTnlIndexDraw ? dst : tnlRecords[frameIndex], &base);
         if (!sTnlCacheValid || sTnlIndexDraw || base != sTnlBindBase || sTnlBindFloat != (floatAttribs != 0)) {
             if (floatAttribs) {
-                rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_POS, 0, base + 0, 48, 4, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
-                rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_TEX0, 0, base + 16, 48, 2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
-                rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_TEX1, 0, base + 32, 48, 4, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+                rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_POS, 0, base + 0, 48, 4, GCM_VERTEX_DATA_TYPE_F32, sTnlLocation);
+                rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_TEX0, 0, base + 16, 48, 2, GCM_VERTEX_DATA_TYPE_F32, sTnlLocation);
+                rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_TEX1, 0, base + 32, 48, 4, GCM_VERTEX_DATA_TYPE_F32, sTnlLocation);
             } else {
-                rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_POS, 0, base + 0, 16, 4, 5, GCM_LOCATION_RSX);
-                rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_TEX0, 0, base + 8, 16, 2, 5, GCM_LOCATION_RSX);
-                rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_TEX1, 0, base + 12, 16, 4, 7, GCM_LOCATION_RSX);
+                rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_POS, 0, base + 0, 16, 4, 5, sTnlLocation);
+                rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_TEX0, 0, base + 8, 16, 2, 5, sTnlLocation);
+                rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_TEX1, 0, base + 12, 16, 4, 7, sTnlLocation);
             }
             rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_COLOR0, 0, 0, 0, 0, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
             rsxBindVertexArrayAttrib(ctx, GCM_VERTEX_ATTRIB_COLOR1, 0, 0, 0, 0, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);

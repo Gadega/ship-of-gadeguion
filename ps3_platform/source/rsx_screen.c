@@ -159,6 +159,22 @@ static int make_buffer(OotPs3DisplayBuffer* buffer, u16 width, u16 height, s32 i
     return 1;
 }
 
+/* The main memory given to rsxInit (HOST_SIZE) holds the command buffer at its start;
+ * the rest is RSX-visible main memory. oot_ps3_rsx_host_alloc() hands out pieces of it
+ * for data the CPU writes every frame and the RSX only reads (GPU-path vertex records):
+ * the CPU writes cached main memory at full speed, while CPU stores to RSX local memory
+ * cross the bus uncached (measured 6-7 us per 320-byte batch). Never freed. */
+static uint8_t* sHostBase;
+static size_t sHostUsed;
+void* oot_ps3_rsx_host_alloc(unsigned int size, unsigned int align) {
+    size_t at;
+    if (sHostBase == NULL || align == 0) return NULL;
+    at = (sHostUsed + align - 1) / align * align;
+    if (at + size > HOST_SIZE) return NULL;
+    sHostUsed = at + size;
+    return sHostBase + at;
+}
+
 int oot_ps3_screen_init(OotPs3Screen* screen) {
     videoState state;
     videoResolution resolution;
@@ -182,6 +198,8 @@ int oot_ps3_screen_init(OotPs3Screen* screen) {
         goto error;
     }
     oot_ps3_early_trace("rsx-init: after rsxInit");
+    sHostBase = (uint8_t*)screen->host_memory;
+    sHostUsed = COMMAND_BUFFER_SIZE;
     oot_ps3_early_trace("rsx-init: before video state query");
     if (videoGetState(0, 0, &state) != 0 || state.state != 0 ||
         videoGetResolution(state.displayMode.resolution, &resolution) != 0) {
