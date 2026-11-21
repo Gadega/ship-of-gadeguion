@@ -745,9 +745,14 @@ const ZipEntry* FindEntry(const Archive& archive, uint64_t hash) {
 extern "C" const unsigned char* oot_ps3_archive_ram(const char* path, unsigned long long* size); // ps3_early_entry.c
 extern "C" int oot_ps3_archive_preload(const char* path, unsigned long long size);           // ps3_early_entry.c
 // Decompresses one entry from `compressed` (method 0 stored, 8 deflate) and checks its CRC.
+// Why the last unpack failed (logged by ReadEntry): a file in the archive that the port
+// can't unpack used to disappear silently (GitHub #11: crash after the N64 logo with an
+// oot.o2r of a different size than ours).
+static const char* sUnpackWhy = "";
+
 static bool InflateEntry(const ZipEntry& entry, const unsigned char* compressed, std::vector<unsigned char>* output) {
     if (entry.method == 0) {
-        if (entry.compressedSize != entry.uncompressedSize) return false;
+        if (entry.compressedSize != entry.uncompressedSize) { sUnpackWhy = "stored entry with different sizes"; return false; }
         output->assign(compressed, compressed + entry.compressedSize);
     } else if (entry.method == 8) {
         output->assign(entry.uncompressedSize, 0);
@@ -755,40 +760,58 @@ static bool InflateEntry(const ZipEntry& entry, const unsigned char* compressed,
                                                               static_cast<int>(output->size()),
                                                               reinterpret_cast<const char*>(compressed),
                                                               static_cast<int>(entry.compressedSize));
-        if (written != static_cast<int>(entry.uncompressedSize)) return false;
+        if (written != static_cast<int>(entry.uncompressedSize)) { sUnpackWhy = "deflate data could not be unpacked"; return false; }
     } else {
+        sUnpackWhy = "unsupported compression method";
         return false;
     }
-    return Crc32(output->data(), output->size()) == entry.crc;
+    if (Crc32(output->data(), output->size()) != entry.crc) { sUnpackWhy = "CRC mismatch after unpacking"; return false; }
+    return true;
 }
 
-bool ReadEntry(const Archive& archive, const ZipEntry& entry, std::vector<unsigned char>* output) {
+static bool ReadEntryImpl(const Archive& archive, const ZipEntry& entry, std::vector<unsigned char>* output) {
     {
         // The whole archive in RAM (background copy from boot): no hard-drive access.
         unsigned long long ramSize = 0;
         const unsigned char* ram = oot_ps3_archive_ram(archive.path.c_str(), &ramSize);
         if (ram != nullptr && static_cast<unsigned long long>(entry.localOffset) + 30ULL <= ramSize) {
             const unsigned char* local = ram + entry.localOffset;
-            if (Le32(local) != 0x04034B50U) return false;
+            if (Le32(local) != 0x04034B50U) { sUnpackWhy = "local header missing (RAM copy)"; return false; }
             const unsigned long long dataOffset =
                 static_cast<unsigned long long>(entry.localOffset) + 30ULL + Le16(local + 26) + Le16(local + 28);
-            if (dataOffset + entry.compressedSize > ramSize) return false;
+            if (dataOffset + entry.compressedSize > ramSize) { sUnpackWhy = "data past the end of the file (RAM copy)"; return false; }
             return InflateEntry(entry, ram + dataOffset, output);
         }
     }
     const int descriptor = open(archive.path.c_str(), O_RDONLY);
-    if (descriptor < 0) return false;
+    if (descriptor < 0) { sUnpackWhy = "archive could not be opened"; return false; }
     unsigned char local[30];
     if (!ReadAt(descriptor, entry.localOffset, local, sizeof(local)) || Le32(local) != 0x04034B50U) {
         close(descriptor);
+        sUnpackWhy = "local header missing or unreadable";
         return false;
     }
     const uint32_t dataOffset = entry.localOffset + 30U + Le16(local + 26) + Le16(local + 28);
     std::vector<unsigned char> compressed(entry.compressedSize);
     const bool received = ReadAt(descriptor, dataOffset, compressed.data(), compressed.size());
     close(descriptor);
-    if (!received) return false;
+    if (!received) { sUnpackWhy = "read error"; return false; }
     return InflateEntry(entry, compressed.data(), output);
+}
+
+bool ReadEntry(const Archive& archive, const ZipEntry& entry, std::vector<unsigned char>* output) {
+    sUnpackWhy = "";
+    if (ReadEntryImpl(archive, entry, output)) return true;
+    // Once per entry, at most 64 lines: name, compression and why.
+    static std::unordered_set<uint64_t> sReported;
+    if (sReported.size() < 64 && sReported.insert(entry.hash).second) {
+        char line[400];
+        snprintf(line, sizeof(line), "trace: resource unpack FAILED %s (method %u, %u -> %u bytes, offset %u): %s",
+                 entry.name.c_str(), (unsigned)entry.method, (unsigned)entry.compressedSize,
+                 (unsigned)entry.uncompressedSize, (unsigned)entry.localOffset, sUnpackWhy);
+        oot_ps3_early_trace(line);
+    }
+    return false;
 }
 
 std::string Normalize(const char* input) {

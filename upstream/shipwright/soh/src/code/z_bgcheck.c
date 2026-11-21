@@ -14,6 +14,18 @@ static void Ps3BgLoopBroken(int line) {
     snprintf(text, sizeof(text), "trace: bgcheck: node list loop broken (z_bgcheck.c line %d)", line);
     oot_ps3_early_trace(text);
 }
+/* Dynamic collision that couldn't be added (an actor's floor/wall then has no collision;
+ * the N64 only printed a debug message). At most 32 lines per session. */
+static void Ps3DynaTrace(const char* what, Actor* actor, s32 needed, s32 max) {
+    static int sCount;
+    char text[160];
+    if (sCount >= 32) return;
+    ++sCount;
+    snprintf(text, sizeof(text), "trace: dynamic collision %s: actor %04X params %04X needs %d of %d", what,
+             actor != NULL ? (unsigned)(u16)actor->id : 0xFFFFu, actor != NULL ? (unsigned)(u16)actor->params : 0u,
+             (int)needed, (int)max);
+    oot_ps3_early_trace(text);
+}
 #else
 #define Ps3BgLoopBroken(line) ((void)0)
 #endif
@@ -2723,6 +2735,9 @@ s32 DynaPoly_SetBgActor(PlayState* play, DynaCollisionContext* dyna, Actor* acto
         osSyncPrintf(VT_FGCOL(RED));
         osSyncPrintf("DynaPolyInfo_setActor():ダイナミックポリゴン 空きインデックスはありません\n");
         osSyncPrintf(VT_RST);
+#ifdef __PS3__
+        Ps3DynaTrace("no free collision slot", actor, BG_ACTOR_MAX, BG_ACTOR_MAX);
+#endif
         return BG_ACTOR_MAX;
     }
 
@@ -2860,6 +2875,9 @@ void DynaPoly_ExpandSRT(PlayState* play, DynaCollisionContext* dyna, s32 bgId, s
         // "do not use if %d exceeds %d"
         osSyncPrintf("DynaPolyInfo_expandSRT():polygon over %dが%dを越えるとダメ\n",
                      *polyStartIndex + pbgdata->numPolygons, dyna->polyListMax);
+#ifdef __PS3__
+        Ps3DynaTrace("polygon list full", actor, *polyStartIndex + pbgdata->numPolygons, dyna->polyListMax);
+#endif
     }
 
     if (!(dyna->vtxListMax >= *vtxStartIndex + pbgdata->numVertices)) {
@@ -2867,6 +2885,9 @@ void DynaPoly_ExpandSRT(PlayState* play, DynaCollisionContext* dyna, s32 bgId, s
         // "do not use if %d exceeds %d"
         osSyncPrintf("DynaPolyInfo_expandSRT():vertex over %dが%dを越えるとダメ\n",
                      *vtxStartIndex + pbgdata->numVertices, dyna->vtxListMax);
+#ifdef __PS3__
+        Ps3DynaTrace("vertex list full", actor, *vtxStartIndex + pbgdata->numVertices, dyna->vtxListMax);
+#endif
     }
 
     assert(dyna->polyListMax >= *polyStartIndex + pbgdata->numPolygons);
