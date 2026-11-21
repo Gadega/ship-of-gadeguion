@@ -171,6 +171,26 @@ PY
     -c "$ROOT/ps3_platform/source/ps3_spu_audio.c" \
     -o "$OUT/objects/ps3_spu_audio.o" >"$OUT/logs/ps3-spu-audio.log" 2>&1 || {
     echo 'BLOCKED compiling SPU audio driver'; grep -m3 -E 'fatal error:|error:' "$OUT/logs/ps3-spu-audio.log"; exit 3; }
+# SPU job system: worker program (spu-gcc, embedded like the mixer) and its PPU driver.
+"$SPU_GCC" -O2 -Wall -Werror -mdual-nops -fmodulo-sched -ffunction-sections -fdata-sections \
+    "-I$PS3_SDK_ROOT/spu/include" "$ROOT/ps3_platform/spu/oot_jobs_spu.c" -o "$OUT/objects/oot_jobs_spu.elf" \
+    "-L$PS3_SDK_ROOT/spu/lib" -Wl,--gc-sections -lspuatomic -lsputhread >"$OUT/logs/spu-jobs.log" 2>&1 || {
+    echo 'BLOCKED compiling SPU job worker'; grep -m3 -E 'error' "$OUT/logs/spu-jobs.log"; exit 3; }
+python3 - "$OUT/objects/oot_jobs_spu.elf" "$OUT/oot-jobs-spu-bin.h" <<'PY'
+import pathlib, sys
+data = pathlib.Path(sys.argv[1]).read_bytes()
+with open(sys.argv[2], 'w') as out:
+    out.write('/* Generated from ps3_platform/spu/oot_jobs_spu.c (SPU ELF). */\n')
+    out.write('static const unsigned char oot_jobs_spu_bin[] __attribute__((aligned(128))) = {\n')
+    for i in range(0, len(data), 16):
+        out.write('    ' + ','.join('0x%02x' % b for b in data[i:i+16]) + ',\n')
+    out.write('};\n')
+PY
+"${cc_run[@]}" -std=gnu11 -O2 -mcpu=cell -ffunction-sections -fdata-sections -Wall -Wextra -Werror \
+    "-I$PS3_SDK_ROOT/ppu/include" "-I$OUT" "-I$ROOT/ps3_platform/source" \
+    -c "$ROOT/ps3_platform/source/ps3_spu_jobs.c" \
+    -o "$OUT/objects/ps3_spu_jobs.o" >"$OUT/logs/ps3-spu-jobs.log" 2>&1 || {
+    echo 'BLOCKED compiling SPU job driver'; grep -m3 -E 'fatal error:|error:' "$OUT/logs/ps3-spu-jobs.log"; exit 3; }
 # Heap guard (diagnostic malloc wrappers); system headers only.
 "${cc_run[@]}" -std=gnu11 -O2 -mcpu=cell -ffunction-sections -fdata-sections -Wall -Wextra -Werror \
     "-I$PS3_SDK_ROOT/ppu/include" \
@@ -473,7 +493,7 @@ if ! OOT_PS3_FAST3D_OBJECT_MODE=1 bash "$ROOT/scripts/check-ps3-fast3d-interpret
 fi
 echo 'Fresh native Fast3D interpreter, PS3 O2R adapter, and renderer compiled'
 
-objects=("$OUT/objects/bootstrap.o" "$OUT/objects/vanilla.o" "$OUT/objects/rsx_screen.o" "$OUT/objects/fast3d_rsx_ps3.o" "$OUT/objects/ps3_process_param.o" "$OUT/objects/ps3_sbrk_fixed.o" "$OUT/objects/ps3_newlib_lock.o" "$OUT/objects/ps3_glob_fixed.o" "$OUT/objects/ps3_early_entry.o" "$OUT/objects/ps3_jpeg.o" "$OUT/objects/ps3_audio.o" "$OUT/objects/ps3_savedata.o" "$OUT/objects/ps3_debug_overlay.o" "$OUT/objects/ps3_setup_screen.o" "$OUT/objects/ps3_ui.o" "$OUT/objects/ps3_game_menu.o" "$OUT/objects/ps3_heap_guard.o" "$OUT/objects/ps3_spu_audio.o" "$OUT/objects/shipwright_video.o" \
+objects=("$OUT/objects/bootstrap.o" "$OUT/objects/vanilla.o" "$OUT/objects/rsx_screen.o" "$OUT/objects/fast3d_rsx_ps3.o" "$OUT/objects/ps3_process_param.o" "$OUT/objects/ps3_sbrk_fixed.o" "$OUT/objects/ps3_newlib_lock.o" "$OUT/objects/ps3_glob_fixed.o" "$OUT/objects/ps3_early_entry.o" "$OUT/objects/ps3_jpeg.o" "$OUT/objects/ps3_audio.o" "$OUT/objects/ps3_savedata.o" "$OUT/objects/ps3_debug_overlay.o" "$OUT/objects/ps3_setup_screen.o" "$OUT/objects/ps3_ui.o" "$OUT/objects/ps3_game_menu.o" "$OUT/objects/ps3_heap_guard.o" "$OUT/objects/ps3_spu_audio.o" "$OUT/objects/ps3_spu_jobs.o" "$OUT/objects/shipwright_video.o" \
     "$OUT/objects/software_renderer.o" "$OUT/objects/mixer.o")
 if ! "$LD_BIN" -r -o "$OUT/shipwright-native-bootstrap.o" "$BASE" "${objects[@]}" >"$OUT/logs/reloc-link.log" 2>&1; then
     echo 'BLOCKED: native bootstrap relocatable link failed'

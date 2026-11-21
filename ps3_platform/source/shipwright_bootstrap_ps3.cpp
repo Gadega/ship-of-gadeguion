@@ -711,7 +711,8 @@ unsigned int oot_ps3_sem_create(int initial, const char* name);
 void oot_ps3_sem_wait(unsigned int sem);
 void oot_ps3_sem_post(unsigned int sem);
 void FrameInterpolation_Ps3Publish(void);
-void oot_ps3_save_preload_start(void); // below: save slots read on a background thread
+void oot_ps3_save_preload_start(void);
+int oot_ps3_spu_jobs_init(void); // ps3_spu_jobs.c
 static unsigned int sRenderJobSem, sRenderIdleSem;
 static Gfx* volatile sRenderJobCommands;
 static volatile bool sRenderJobInterpolate;
@@ -768,6 +769,7 @@ void __wrap_gfx_texture_cache_clear(void) {
 void Graph_ProcessGfxCommands(Gfx* commands) {
     oot_ps3_early_trace("gfx-process: entered");
     oot_ps3_save_preload_start();
+    oot_ps3_spu_jobs_init(); // SPU workers + self-test (trace: SPU jobs ...)
     const int videoReady = oot_ps3_shipwright_video_start();
     if (videoReady) {
         static unsigned long long sLastHandoffUs = 0, sReportWaitUs = 0, sReportLogicUs = 0;
