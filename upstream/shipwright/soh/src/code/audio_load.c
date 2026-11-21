@@ -490,6 +490,9 @@ void AudioLoad_AsyncLoadFont(s32 fontId, s32 arg1, s32 retData, OSMesgQueue* ret
     AudioLoad_AsyncLoad(FONT_TABLE, fontId, 0, retData, retQueue);
 }
 
+#ifdef __PS3__
+SequenceData* ResourceMgr_LoadSeqPtrByName(const char* path);
+#endif
 u8* AudioLoad_GetFontsForSequence(s32 seqId, u32* outNumFonts) {
     s32 index;
 
@@ -499,15 +502,29 @@ u8* AudioLoad_GetFontsForSequence(s32 seqId, u32* outNumFonts) {
     }
 
     u16 newSeqId = AudioEditor_GetReplacementSeq(seqId);
-    if (newSeqId > sequenceMapSize || !sequenceMap[newSeqId]) {
+    if ((size_t)newSeqId >= sequenceMapSize + 0xF || !sequenceMap[newSeqId]) {
         return NULL;
     }
+#ifdef __PS3__
+    // PS3: SoH copied the SequenceData into a local and returned a pointer into
+    // it (dangling: Audio_PlayFanfare's two calls then compared the same dead
+    // stack bytes). The bridge keeps each sequence cached, so point at that.
+    SequenceData* sDat = ResourceMgr_LoadSeqPtrByName(sequenceMap[newSeqId]);
+
+    if (sDat == NULL || sDat->numFonts == 0)
+        return NULL;
+
+    if (outNumFonts != NULL)
+        *outNumFonts = sDat->numFonts;
+    return sDat->fonts;
+#else
     SequenceData sDat = ResourceMgr_LoadSeqByName(sequenceMap[newSeqId]);
 
     if (sDat.numFonts == 0)
         return NULL;
 
     return sDat.fonts;
+#endif
 }
 
 void AudioLoad_DiscardSeqFonts(s32 seqId) {
