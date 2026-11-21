@@ -37,3 +37,6 @@ EBOOT.BIN
 /tools/packager/build/
 /tools/packager/dist/
 /tools/packager/*.spec
+
+# PC converter test build output
+tools/convtest/build/
