@@ -6690,7 +6690,11 @@ void func_8083C8DC(Player* this, PlayState* play, s16 arg2) {
  * @return false if player starting movement is swimming, otherwise true
  */
 s32 Player_SetStartingMovement(PlayState* play, Player* this, f32 arg2) {
-#ifndef __PS3__
+    // PS3: this used to be compiled out (bring-up builds had no scene collision),
+    // so Link never spawned swimming. Collision is loaded before Link spawns now.
+#ifdef __PS3__
+    if (play->colCtx.colHeader != NULL) {
+#endif
     WaterBox* waterbox;
     f32 ySurface;
 
@@ -6710,10 +6714,8 @@ s32 Player_SetStartingMovement(PlayState* play, Player* this, f32 arg2) {
             return false;
         }
     }
-#else
-    // The V48 scene probe has not constructed colCtx from the O2R scene.
-    // Initial spawn uses the no-water branch until native collision is loaded.
-    PLAYER_PS3_TRACE("player-start-movement: scene collision absent; using ground start");
+#ifdef __PS3__
+    }
 #endif
 
     PLAYER_PS3_TRACE("player-start-movement: before setup ground movement");

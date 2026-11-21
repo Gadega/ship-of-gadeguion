@@ -61,7 +61,7 @@ int gOotPs3TestActive;    /* other probes may log more while a test runs */
 
 /* ---- test table ---- */
 enum { TS_PLAIN, TS_GOHMA_FIGHT, TS_GOHMA_WARP, TS_DODONGO_FIGHT, TS_DUNGEON_KID, TS_TOUR };
-enum { PR_MASKS = 1, PR_FADE = 2, PR_WARP = 4, PR_FACE = 8, PR_MINIMAP = 16, PR_MEMORY = 32 };
+enum { PR_MASKS = 1, PR_FADE = 2, PR_WARP = 4, PR_FACE = 8, PR_MINIMAP = 16, PR_MEMORY = 32, PR_SWIM = 64 };
 enum { AT_MS, AT_CS };                       /* when: ms after the area loaded / cutscene frame */
 enum { ACT_SHOT, ACT_TELEPORT_WARP, ACT_STATE, ACT_END, ACT_PLACE_LINK, ACT_GPU_OFF, ACT_GPU_RESTORE, ACT_SHOT_ALT };
 /* pixel check box for each screenshot: none, fixed box, around an actor, around Link */
@@ -130,6 +130,11 @@ static const Ps3TestCase kPs3TestList[] = {
       ENTR_DODONGOS_CAVERN_ENTRANCE, 0, LINK_AGE_CHILD, TS_DUNGEON_KID, -1, PR_MINIMAP, "MinimapTex",
       { { AT_MS, 4000, ACT_SHOT }, { AT_MS, 9000, ACT_SHOT }, { AT_MS, 12000, ACT_END } },
       { 0 }, PX_BOX, 0, { 0.62f, 0.55f, 0.97f, 0.95f } /* bottom right: the dungeon minimap */ },
+    { "Stub audit: Link arrives swimming (underwater shortcut)", "swimspawn",
+      "Arriving at Zora's River from the Lost Woods shortcut, Link must be SWIMMING, not standing.",
+      ENTR_ZORAS_RIVER_UNDERWATER_SHORTCUT, 0, LINK_AGE_CHILD, TS_PLAIN, -1, PR_SWIM, NULL,
+      { { AT_MS, 1000, ACT_SHOT }, { AT_MS, 2500, ACT_STATE }, { AT_MS, 3000, ACT_SHOT }, { AT_MS, 4000, ACT_END } },
+      { 0 }, PX_LINK, 0, { 0.08f } },
     { "#12/#13 Memory tour: 25 areas, then the minimap", "tour",
       "Visits many areas (~5 s each) like a long session. Watch for missing textures.",
       ENTR_KOKIRI_FOREST_0, 0, LINK_AGE_CHILD, TS_TOUR, -1, PR_MEMORY | PR_MINIMAP, "MinimapTex",
@@ -205,6 +210,7 @@ static struct {
     unsigned int watchAlphaZero;
     unsigned int warpDrawLines;
     unsigned int faceLines, faceClosed, faceAnimNonZero;
+    unsigned int swimSamples, swimInWater, swimOnGround; /* PR_SWIM: first 2 s after arrival */
     unsigned int errors, idsExhausted, memWarnings;
     unsigned int memLines, heapMinKb, heapMaxKb;
     unsigned int shotsOk, shotsFailed;
@@ -531,6 +537,12 @@ static void Verdict(char* out, unsigned int size) {
             snprintf(out + strlen(out), size - strlen(out), " | %s", part);
         }
     }
+    if (t->probes & PR_SWIM) {
+        if (sM.swimSamples == 0) snprintf(part, sizeof(part), "NO DATA: Link not found after arrival");
+        else if (sM.swimInWater) snprintf(part, sizeof(part), "PASS: Link was swimming (%u of %u samples in water)", sM.swimInWater, sM.swimSamples);
+        else snprintf(part, sizeof(part), "FAIL: Link never in the water state (%u samples, %u on the ground)", sM.swimSamples, sM.swimOnGround);
+        snprintf(out + strlen(out), size - strlen(out), "%s%s", out[0] ? " | " : "", part);
+    }
     if (t->probes & PR_MEMORY) {
         const unsigned int size_kb = oot_ps3_heap_size_kb(), used = oot_ps3_heap_used_kb();
         snprintf(part, sizeof(part), "%s: heap %u -> %u KB of %u (%u%%), %u area reports, warnings %u, texture ids %u",
@@ -789,6 +801,14 @@ void Ps3Test_Tick(PlayState* play) {
         return;
     }
     if (play == NULL) return;
+    if ((t->probes & PR_SWIM) && now - sArriveT0 < 2000000ULL) {
+        Player* link = GET_PLAYER(play);
+        if (link != NULL) {
+            ++sM.swimSamples;
+            if (link->stateFlags1 & PLAYER_STATE1_IN_WATER) ++sM.swimInWater;
+            if (link->actor.bgCheckFlags & 1) ++sM.swimOnGround;
+        }
+    }
     if (t->setup == TS_TOUR) {
         TourTick(play);
         if (now - sArriveT0 > 600000000ULL) EndTest("timeout (10 min)");

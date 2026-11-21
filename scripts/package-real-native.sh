@@ -132,7 +132,7 @@ if ! strings "$SOURCE_ELF" | grep -F 'play-init: before Camera_InitPlayerSetting
     exit 2
 fi
 if ! strings "$SOURCE_ELF" | grep -F 'player-init: invoking start mode' >/dev/null ||
-   ! strings "$SOURCE_ELF" | grep -F 'player-start-movement: scene collision absent; using ground start' >/dev/null; then
+   ! strings "$SOURCE_ELF" | grep -F 'player-start-movement: before water surface lookup' >/dev/null; then
     echo 'STOP: native ELF lacks current player start-mode probes; refusing stale ELF.'
     exit 2
 fi
