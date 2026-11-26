@@ -554,6 +554,14 @@ void CompareOne(const std::string& name) {
             if (!p) { bridgeOk = false; break; }
             if (!soh) break;
             auto dl = std::static_pointer_cast<Fast::DisplayList>(soh);
+            if (getenv("CONVTEST_DUMPDL") && name.find(getenv("CONVTEST_DUMPDL")) != std::string::npos) {
+                for (size_t i = 0; i < dl->Instructions.size(); ++i) {
+                    const Gfx& g = dl->Instructions[i];
+                    const int op = (int)((g.words.w0 >> 24) & 0xFF);
+                    fprintf(stderr, "%3zu: %02X %016llx %016llx%s%s\n", i, op, (unsigned long long)g.words.w0, (unsigned long long)g.words.w1,
+                            IsPathOp(op) ? "  " : "", IsPathOp(op) ? (const char*)g.words.w1 : "");
+                }
+            }
             CompareDL(c, dl->Instructions.data(), dl->Instructions.size(), p, psize / sizeof(Gfx));
             break;
         }

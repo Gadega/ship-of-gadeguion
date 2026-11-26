@@ -522,6 +522,7 @@ struct ZipEntry {
 
 struct Archive {
     std::string path;
+    bool mod = false; // from USRDIR/mods (SoH's mods folder), loaded on top of the game archives
     std::vector<ZipEntry> entries;
     // hash -> position in entries, built on first lookup (FindEntry used to scan
     // all ~30k entries on every miss).
@@ -539,6 +540,9 @@ struct Resource {
     uint16_t height = 0;
     uint32_t textureType = 0;
     uint32_t textureFlags = 0;
+    // Texture V1 (HD texture packs / mods): how much bigger than the N64 texture it is.
+    float hByteScale = 1.0f;
+    float vPixelScale = 1.0f;
     std::vector<unsigned char> data;
     std::vector<std::vector<unsigned char>> references;
 };
@@ -1195,8 +1199,13 @@ bool Decode(Resource* resource, const std::vector<unsigned char>& file) {
         resource->height = static_cast<uint16_t>(body.ReadU32());
         if (resource->version >= 1) {
             resource->textureFlags = body.ReadU32();
-            (void)body.ReadU32();
-            (void)body.ReadU32();
+            uint32_t bits = body.ReadU32();
+            std::memcpy(&resource->hByteScale, &bits, sizeof(bits));
+            bits = body.ReadU32();
+            std::memcpy(&resource->vPixelScale, &bits, sizeof(bits));
+            // Sanitize: a broken mod value must not reach Fast3D's size maths (rule 23).
+            if (!(resource->hByteScale > 0.0f && resource->hByteScale <= 64.0f)) resource->hByteScale = 1.0f;
+            if (!(resource->vPixelScale > 0.0f && resource->vPixelScale <= 64.0f)) resource->vPixelScale = 1.0f;
         }
         const uint32_t size = body.ReadU32();
         if (!body.Can(size)) return false;
@@ -1343,6 +1352,90 @@ bool Decode(Resource* resource, const std::vector<unsigned char>& file) {
     return true;
 }
 
+extern "C" int oot_ps3_list_files(const char* folder, char (*names)[128], int maxNames); // ps3_early_entry.c
+
+// SoH mods (LUS ArchiveManager + ResourceManager): every .o2r/.zip in the mods folder is
+// loaded after the game archives, later files win (we sort by name; SoH uses the folder's
+// order). A file under "alt/<path>" replaces <path> while alternate assets are on (SoH
+// default: on). AltIndex: hash of <path> -> archive/entry of the winning alt file.
+constexpr const char* kModsFolder = "/dev_hdd0/game/OOTP30048/USRDIR/mods";
+struct AltRef { size_t archive; size_t entry; };
+std::unordered_map<uint64_t, AltRef>& AltIndex() { return LazyObject<std::unordered_map<uint64_t, AltRef>>(); }
+bool sAltAssetsEnabled = true;
+unsigned sModCount = 0;
+
+bool FileExists(const char* path) {
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    close(fd);
+    return true;
+}
+
+bool HasExtension(const std::string& name, const char* ext) {
+    const size_t n = std::strlen(ext);
+    if (name.size() <= n) return false;
+    for (size_t i = 0; i < n; ++i) {
+        char c = name[name.size() - n + i];
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (c != ext[i]) return false;
+    }
+    return true;
+}
+
+void LoadMods(ArchiveList& archives) {
+    if (FileExists("/dev_hdd0/game/OOTP30048/USRDIR/mods_off")) {
+        oot_ps3_early_trace("trace: mods: off (USRDIR/mods_off exists)");
+        return;
+    }
+    sAltAssetsEnabled = !FileExists("/dev_hdd0/game/OOTP30048/USRDIR/alt_assets_off");
+    static char names[64][128];
+    const int count = oot_ps3_list_files(kModsFolder, names, 64);
+    char line[400];
+    const size_t gameArchives = archives.size();
+    for (int i = 0; i < count; ++i) {
+        const std::string name = names[i];
+        if (HasExtension(name, ".otr") || HasExtension(name, ".mpq")) {
+            snprintf(line, sizeof(line), "trace: mods: %s skipped: old .otr (MPQ) mods are not supported yet, use an .o2r version", name.c_str());
+            oot_ps3_early_trace(line);
+            continue;
+        }
+        if (!HasExtension(name, ".o2r") && !HasExtension(name, ".zip")) continue;
+        const std::string path = std::string(kModsFolder) + "/" + name;
+        Archive archive;
+        if (!IndexArchive(path.c_str(), &archive)) {
+            snprintf(line, sizeof(line), "trace: mods: %s could not be read (not an .o2r/.zip, damaged, ZIP64 or over 2 GB)", name.c_str());
+            oot_ps3_early_trace(line);
+            continue;
+        }
+        archive.mod = true;
+        unsigned overrides = 0, alts = 0, added = 0;
+        for (const ZipEntry& e : archive.entries) {
+            const bool alt = e.name.compare(0, 4, "alt/") == 0;
+            const uint64_t base = alt ? ShipwrightProbe::ShipCrc64Name(e.name.c_str() + 4) : e.hash;
+            bool inGame = false;
+            for (size_t a = 0; a < gameArchives && !inGame; ++a) inGame = FindEntry(archives[a], base) != nullptr;
+            if (alt) ++alts; else if (inGame) ++overrides; else ++added;
+        }
+        snprintf(line, sizeof(line), "trace: mods: loaded %s (%u files: %u replace game files, %u alt/ files, %u new)",
+                 name.c_str(), static_cast<unsigned>(archive.entries.size()), overrides, alts, added);
+        oot_ps3_early_trace(line);
+        archives.push_back(std::move(archive));
+        ++sModCount;
+    }
+    // Alt index over every archive, in load order (a later archive's alt file wins).
+    std::unordered_map<uint64_t, AltRef>& altIndex = AltIndex();
+    for (size_t a = 0; a < archives.size(); ++a)
+        for (size_t k = 0; k < archives[a].entries.size(); ++k) {
+            const std::string& n = archives[a].entries[k].name;
+            if (n.compare(0, 4, "alt/") == 0 && n.size() > 4)
+                altIndex[ShipwrightProbe::ShipCrc64Name(n.c_str() + 4)] = AltRef{ a, k };
+        }
+    snprintf(line, sizeof(line), "trace: mods: %u loaded from USRDIR/mods, alternate assets %s (%u alt/ files)",
+             sModCount, sAltAssetsEnabled ? "on" : "off (USRDIR/alt_assets_off)",
+             static_cast<unsigned>(altIndex.size()));
+    oot_ps3_early_trace(line);
+}
+
 void Initialize() {
     if (sInitialized) return;
     oot_ps3_early_trace("resource: Initialize entered");
@@ -1364,6 +1457,7 @@ void Initialize() {
         if (IndexArchive(path, &archive)) archives.push_back(std::move(archive));
     }
     oot_ps3_early_trace("resource: archive path scan completed");
+    if (!archives.empty()) LoadMods(archives);
     {
         // Copy the main game archive (the first one found) into RAM in the background.
         if (!archives.empty()) {
@@ -1378,6 +1472,7 @@ void Initialize() {
     oot_ps3_early_trace(archives.empty() ? "resource: no user asset archive found" :
                                           "resource: user asset archive indexed");
     for (const Archive& archive : archives) {
+        if (archive.mod) continue; // a mod's "version" file is not a game version
         const uint64_t versionHash = ShipwrightProbe::ShipCrc64Name("version");
         const ZipEntry* entry = FindEntry(archive, versionHash);
         std::vector<unsigned char> version;
@@ -1390,6 +1485,35 @@ void Initialize() {
         }
     }
     oot_ps3_early_trace("resource: version scan completed");
+}
+
+// First mod-provided resources in the log (which mod gave which file), 48 lines.
+void NoteModResource(const Archive& archive, const ZipEntry& entry, const char* requestedName) {
+    static unsigned sLogged = 0;
+    if (!archive.mod || sLogged >= 48) return;
+    ++sLogged;
+    const size_t slash = archive.path.find_last_of('/');
+    char line[400];
+    snprintf(line, sizeof(line), "trace: mods: %s from %s%s", requestedName != nullptr ? requestedName : entry.name.c_str(),
+             archive.path.c_str() + (slash == std::string::npos ? 0 : slash + 1),
+             entry.name.compare(0, 4, "alt/") == 0 ? " (alt)" : "");
+    oot_ps3_early_trace(line);
+}
+
+void LogDecodeRejected(const Resource& resource, const std::vector<unsigned char>& file, const ZipEntry& entry) {
+    static unsigned sLogged = 0;
+    if (sLogged >= 48) return;
+    ++sLogged;
+    char line[400];
+    if (!file.empty() && file[0] == '<') {
+        snprintf(line, sizeof(line), "trace: resource %s is in XML format: not supported yet (%s)",
+                 resource.name.c_str(), entry.name.c_str());
+    } else {
+        snprintf(line, sizeof(line), "trace: resource %s could not be converted (type %08x version %u, %u bytes, file %s)",
+                 resource.name.c_str(), static_cast<unsigned>(resource.type), static_cast<unsigned>(resource.version),
+                 static_cast<unsigned>(file.size()), entry.name.c_str());
+    }
+    oot_ps3_early_trace(line);
 }
 
 Resource* LoadHash(uint64_t hash, const char* requestedName = nullptr) {
@@ -1412,6 +1536,30 @@ Resource* LoadHash(uint64_t hash, const char* requestedName = nullptr) {
             return &resources[found->second];
         }
     }
+    if (sAltAssetsEnabled && !AltIndex().empty()) {
+        // SoH ResourceManager::LoadResourceProcess: "alt/<path>" first, the normal file if
+        // the alt one is missing or can't be loaded.
+        const auto alt = AltIndex().find(hash);
+        if (alt != AltIndex().end() && alt->second.archive < archives.size() &&
+            alt->second.entry < archives[alt->second.archive].entries.size()) {
+            const Archive& archive = archives[alt->second.archive];
+            const ZipEntry& entry = archive.entries[alt->second.entry];
+            std::vector<unsigned char> file;
+            if (ReadEntry(archive, entry, &file)) {
+                Resource resource;
+                resource.name = requestedName != nullptr ? requestedName : entry.name.substr(4);
+                resource.hash = hash;
+                if (Decode(&resource, file)) {
+                    NoteModResource(archive, entry, requestedName);
+                    resources.push_back(std::move(resource));
+                    resourceIndex[hash] = resources.size() - 1;
+                    RelocAddResource(resources.back());
+                    return &resources.back();
+                }
+                LogDecodeRejected(resource, file, entry);
+            }
+        }
+    }
     for (auto archive = archives.rbegin(); archive != archives.rend(); ++archive) {
         const ZipEntry* entry = FindEntry(*archive, hash);
         if (entry == nullptr) continue;
@@ -1427,6 +1575,7 @@ Resource* LoadHash(uint64_t hash, const char* requestedName = nullptr) {
         resource.hash = hash;
         if (!Decode(&resource, file)) {
             if (titleProbe) oot_ps3_early_trace("resource: title texture decode failed");
+            if (archive->mod) LogDecodeRejected(resource, file, *entry);
             if (resource.type == static_cast<uint32_t>(Fast::ResourceType::DisplayList)) {
                 char line[384];
                 snprintf(line, sizeof(line), "resource-dlist: invalid or unterminated resource=%s", resource.name.c_str());
@@ -1444,6 +1593,7 @@ Resource* LoadHash(uint64_t hash, const char* requestedName = nullptr) {
             return nullptr;
         }
         if (titleProbe) oot_ps3_early_trace("resource: title texture decoded");
+        NoteModResource(*archive, *entry, requestedName);
         resources.push_back(std::move(resource));
         resourceIndex[hash] = resources.size() - 1;
         RelocAddResource(resources.back());
@@ -2172,6 +2322,9 @@ extern "C" uint16_t ResourceGetTexHeightByName(const char* name) { Resource* r =
 extern "C" uint16_t ResourceGetTexHeightByCrc(uint64_t crc) { Resource* r = LoadHash(crc); return r ? r->height : 0; }
 extern "C" uint32_t ResourceGetTexTypeByName(const char* name) { Resource* r = LoadName(name); return r ? r->textureType : 0; }
 extern "C" uint32_t ResourceGetTexFlagsByName(const char* name) { Resource* r = LoadName(name); return r ? r->textureFlags : 0; }
+extern "C" float ResourceGetTexHByteScaleByName(const char* name) { Resource* r = LoadName(name); return r ? r->hByteScale : 1.0f; }
+extern "C" float ResourceGetTexVPixelScaleByName(const char* name) { Resource* r = LoadName(name); return r ? r->vPixelScale : 1.0f; }
+extern "C" unsigned oot_ps3_mod_count(void) { Initialize(); return sModCount; }
 extern "C" size_t ResourceGetTexSizeByName(const char* name) { return ResourceGetSizeByName(name); }
 extern "C" size_t ResourceGetTexSizeByCrc(uint64_t crc) { return ResourceGetSizeByCrc(crc); }
 extern "C" void ResourceLoadDirectory(const char* name) { (void)name; Initialize(); }

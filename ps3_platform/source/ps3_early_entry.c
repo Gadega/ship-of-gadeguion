@@ -304,6 +304,36 @@ int oot_ps3_usb_root(char* out, unsigned int size) {
     return UsbFindRoot(out, size);
 }
 
+/* Plain files in `folder` (no "." names, no sub-folders), sorted by name: SoH's mod
+ * folder scan for the resource bridge (which can't include the PS3 file-system headers).
+ * names[k] holds at most 127 characters; longer names are skipped. Returns the count. */
+int oot_ps3_list_files(const char* folder, char (*names)[128], int maxNames) {
+    s32 dir;
+    sysFSDirent entry;
+    u64 got = 0;
+    int count = 0, i, j;
+    if (folder == NULL || names == NULL || maxNames <= 0) return 0;
+    if (sysLv2FsOpenDir(folder, &dir) != 0) return 0;
+    while (count < maxNames && sysLv2FsReadDir(dir, &entry, &got) == 0 && got != 0) {
+        char path[300];
+        struct stat st;
+        if (entry.d_name[0] == '.' || TraceLength(entry.d_name) > 127) continue;
+        snprintf(path, sizeof(path), "%.160s/%.127s", folder, entry.d_name);
+        if (stat(path, &st) != 0 || S_ISDIR(st.st_mode)) continue;
+        strcpy(names[count++], entry.d_name);
+    }
+    (void)sysLv2FsCloseDir(dir);
+    for (i = 0; i < count; ++i)
+        for (j = i + 1; j < count; ++j)
+            if (strcmp(names[j], names[i]) < 0) {
+                char swap[128];
+                strcpy(swap, names[i]);
+                strcpy(names[i], names[j]);
+                strcpy(names[j], swap);
+            }
+    return count;
+}
+
 /* Every logs/crash-*.txt not yet on the stick -> <usb>/ShipOfGadeguion-crash-*.txt */
 static void UsbDeliverCrashLogs(const char* root) {
     s32 dir;

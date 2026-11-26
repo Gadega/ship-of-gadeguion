@@ -51,6 +51,13 @@ int oot_ps3_tri_fast_enabled(void);
 int oot_ps3_trace_enabled(void);
 void oot_ps3_trace_set_enabled(int on);
 extern void (*volatile gOotPs3TraceTap)(const char* message); /* ps3_early_entry.c */
+unsigned oot_ps3_mod_count(void);                               /* shipwright_resource_ps3.cpp */
+uint16_t ResourceGetTexWidthByName(const char* name);
+uint16_t ResourceGetTexHeightByName(const char* name);
+float ResourceGetTexHByteScaleByName(const char* name);
+float ResourceGetTexVPixelScaleByName(const char* name);
+#define PS3_TEST_MOD_HEART "textures/parameter_static/gHeartFullTex"
+
 extern unsigned int gOotPs3Fast3dTextureIds;                   /* fast3d_video_ps3.cpp */
 extern int gOotPs3Fast3dTextureIdsExhausted;
 
@@ -61,7 +68,7 @@ int gOotPs3TestActive;    /* other probes may log more while a test runs */
 
 /* ---- test table ---- */
 enum { TS_PLAIN, TS_GOHMA_FIGHT, TS_GOHMA_WARP, TS_DODONGO_FIGHT, TS_DUNGEON_KID, TS_TOUR };
-enum { PR_MASKS = 1, PR_FADE = 2, PR_WARP = 4, PR_FACE = 8, PR_MINIMAP = 16, PR_MEMORY = 32, PR_SWIM = 64 };
+enum { PR_MASKS = 1, PR_FADE = 2, PR_WARP = 4, PR_FACE = 8, PR_MINIMAP = 16, PR_MEMORY = 32, PR_SWIM = 64, PR_MODS = 128 };
 enum { AT_MS, AT_CS };                       /* when: ms after the area loaded / cutscene frame */
 enum { ACT_SHOT, ACT_TELEPORT_WARP, ACT_STATE, ACT_END, ACT_PLACE_LINK, ACT_GPU_OFF, ACT_GPU_RESTORE, ACT_SHOT_ALT };
 /* pixel check box for each screenshot: none, fixed box, around an actor, around Link */
@@ -135,6 +142,11 @@ static const Ps3TestCase kPs3TestList[] = {
       ENTR_ZORAS_RIVER_UNDERWATER_SHORTCUT, 0, LINK_AGE_CHILD, TS_PLAIN, -1, PR_SWIM, NULL,
       { { AT_MS, 1000, ACT_SHOT }, { AT_MS, 2500, ACT_STATE }, { AT_MS, 3000, ACT_SHOT }, { AT_MS, 4000, ACT_END } },
       { 0 }, PX_LINK, 0, { 0.08f } },
+    { "Mods: test mod (USRDIR/mods/ps3-test-mod.o2r)", "mods",
+      "With the test mod installed the hearts must be BLUE and sharp (4x HD), and the N64 logo's text inverted.",
+      ENTR_KOKIRI_FOREST_0, 0, LINK_AGE_CHILD, TS_PLAIN, -1, PR_MODS, "gHeartFullTex",
+      { { AT_MS, 2000, ACT_SHOT }, { AT_MS, 4000, ACT_SHOT }, { AT_MS, 5000, ACT_END } },
+      { 0 }, PX_BOX, 0, { 0.02f, 0.04f, 0.45f, 0.20f } /* top left: the hearts */ },
     { "#12/#13 Memory tour: 25 areas, then the minimap", "tour",
       "Visits many areas (~5 s each) like a long session. Watch for missing textures.",
       ENTR_KOKIRI_FOREST_0, 0, LINK_AGE_CHILD, TS_TOUR, -1, PR_MEMORY | PR_MINIMAP, "MinimapTex",
@@ -229,11 +241,13 @@ static int WantLine(const char* m) {
     static const char* const kAlways[] = {
         "trace: test", "trace: debug menu", "graph: Play mask texture composite", "fast3d-rsx: mask composite upload failed",
         "graph: Play warp draw", "graph: Play link face", "graph: Play memory", "fast3d texture ids exhausted",
-        "graph: Play state", "rsx-watchdog", "trace: resource missing", "graph: Play heap-guard",
+        "graph: Play state", "rsx-watchdog", "trace: resource missing", "graph: Play heap-guard", "trace: mods:",
     };
     unsigned int i;
     for (i = 0; i < ARRAY_COUNT(kAlways); ++i)
         if (strncmp(m, kAlways[i], strlen(kAlways[i])) == 0) return 1;
+    if (strncmp(m, "trace: resource ", 16) == 0 && (strstr(m, "XML format") || strstr(m, "could not be converted")))
+        return 1; /* mod files the bridge can't use */
     return strstr(m, "FAILED") != NULL || strstr(m, "BAD ") != NULL;
 }
 
@@ -400,8 +414,9 @@ static void ReportSettings(void) {
     Report("settings: GPU vertex path %s, render thread %s, frame mode %s, triangle fast path %s, logs %s",
            oot_ps3_tnl_requested() ? "ON" : "OFF", oot_ps3_render_thread_enabled() ? "ON" : "OFF",
            ModeName(oot_ps3_frame_mode()), oot_ps3_tri_fast_enabled() ? "ON" : "OFF", oot_ps3_trace_enabled() ? "ON" : "OFF");
-    Report("memory: heap %u of %u KB, system free %u KB, texture ids %u%s", oot_ps3_heap_used_kb(), oot_ps3_heap_size_kb(),
-           oot_ps3_system_free_kb(), gOotPs3Fast3dTextureIds, gOotPs3Fast3dTextureIdsExhausted ? " (EXHAUSTED)" : "");
+    Report("memory: heap %u of %u KB, system free %u KB, texture ids %u%s, mods loaded %u", oot_ps3_heap_used_kb(),
+           oot_ps3_heap_size_kb(), oot_ps3_system_free_kb(), gOotPs3Fast3dTextureIds,
+           gOotPs3Fast3dTextureIdsExhausted ? " (EXHAUSTED)" : "", oot_ps3_mod_count());
 }
 
 static Actor* FindActor(PlayState* play, s16 id);
@@ -568,6 +583,22 @@ static void Verdict(char* out, unsigned int size) {
         else if (sM.swimInWater) snprintf(part, sizeof(part), "PASS: Link was swimming (%u of %u samples in water)", sM.swimInWater, sM.swimSamples);
         else snprintf(part, sizeof(part), "FAIL: Link never in the water state (%u samples, %u on the ground)", sM.swimSamples, sM.swimOnGround);
         snprintf(out + strlen(out), size - strlen(out), "%s%s", out[0] ? " | " : "", part);
+    }
+    if (t->probes & PR_MODS) {
+        const unsigned int mods = oot_ps3_mod_count();
+        const unsigned int w = ResourceGetTexWidthByName(PS3_TEST_MOD_HEART), h = ResourceGetTexHeightByName(PS3_TEST_MOD_HEART);
+        const float hs = ResourceGetTexHByteScaleByName(PS3_TEST_MOD_HEART), vs = ResourceGetTexVPixelScaleByName(PS3_TEST_MOD_HEART);
+        if (mods == 0) snprintf(part, sizeof(part), "NO MOD: put ps3-test-mod.o2r (scripts/make_test_mod.py) in USRDIR/mods and restart");
+        else if (w == 64 && h == 64 && hs == 16.0f && vs == 4.0f)
+            snprintf(part, sizeof(part), "PASS: %u mod(s) loaded, heart texture comes from the mod (64x64 HD, scale 16 x 4)", mods);
+        else snprintf(part, sizeof(part), "FAIL: %u mod(s) loaded but the heart is %ux%u scale %.1f x %.1f (not the test mod's)", mods,
+                      w, h, (double)hs, (double)vs);
+        snprintf(out + strlen(out), size - strlen(out), "%s%s", out[0] ? " | " : "", part);
+        if (sM.px[0]) {
+            snprintf(part, sizeof(part), "screen: hearts box up to %u%% cyan/blue%s", sM.pxMaxCyanBlue[0],
+                     mods && sM.pxMaxCyanBlue[0] < 2 ? " - HEARTS NOT BLUE ON SCREEN" : "");
+            snprintf(out + strlen(out), size - strlen(out), " | %s", part);
+        }
     }
     if (t->probes & PR_MEMORY) {
         const unsigned int size_kb = oot_ps3_heap_size_kb(), used = oot_ps3_heap_used_kb();

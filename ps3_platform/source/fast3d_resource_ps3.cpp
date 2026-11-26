@@ -18,6 +18,8 @@ uint16_t ResourceGetTexWidthByName(const char* path);
 uint16_t ResourceGetTexHeightByName(const char* path);
 uint32_t ResourceGetTexTypeByName(const char* path);
 uint32_t ResourceGetTexFlagsByName(const char* path);
+float ResourceGetTexHByteScaleByName(const char* path);
+float ResourceGetTexVPixelScaleByName(const char* path);
 }
 
 namespace Ship {
@@ -91,6 +93,9 @@ std::shared_ptr<Ship::IResource> Ps3Fast3dResourceManager::LoadResourceProcess(
     texture->ImageDataSize = static_cast<uint32_t>(size);
     texture->Type = static_cast<Fast::TextureType>(ResourceGetTexTypeByName(name));
     texture->Flags = ResourceGetTexFlagsByName(name);
+    // HD textures (mods): the interpreter scales TMEM line sizes/heights by these.
+    texture->HByteScale = ResourceGetTexHByteScaleByName(name);
+    texture->VPixelScale = ResourceGetTexVPixelScaleByName(name);
     texture->Width = width;
     texture->Height = height;
     sPs3TextureCache.emplace(path, texture);

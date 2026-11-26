@@ -58,3 +58,10 @@ extern "C" const SvScene* host_bridge_scene(const char* name) { return ToView(Lo
 extern "C" MessageTableEntry* host_bridge_messages(const char* path, int wideText, int isNes) {
     return Ps3LoadMessageTable(path, wideText != 0, isNes != 0);
 }
+
+// Mod test (modtest.cpp): texture V1 scales and the number of loaded mods.
+extern "C" void host_bridge_tex_scale(const char* name, float* h, float* v) {
+    Resource* r = LoadName(name);
+    *h = r ? r->hByteScale : 0.0f; *v = r ? r->vPixelScale : 0.0f;
+}
+extern "C" unsigned host_bridge_mod_count(void) { return oot_ps3_mod_count(); }
