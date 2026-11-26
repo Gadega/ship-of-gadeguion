@@ -277,7 +277,12 @@ void RandoKaleido_DrawMiscCollectibles(PlayState*) {}
 void Randomizer_DrawTriforcePieceGI(PlayState*, GetItemEntry) {}
 uint8_t Randomizer_GenerateRandomizer(void) { return 0; }
 RandomizerCheck Randomizer_GetCheckFromActor(s16, s16, s16) { return static_cast<RandomizerCheck>(0); }
-void* Randomizer_GetEntranceOverrides(void) { return nullptr; }
+/* #16: Entrance_SetEntranceDiscovered (pulling the Master Sword, age switch, every
+ * entrance) loops over this table. NULL killed the game thread; SoH without the
+ * randomizer hands out its zero-filled std::array, so do the same.
+ * 296 = ENTRANCE_OVERRIDES_MAX_COUNT, 5 x int16 = sizeof(EntranceOverride). */
+static int16_t sPs3EntranceOverrides[296][5];
+void* Randomizer_GetEntranceOverrides(void) { return sPs3EntranceOverrides; }
 GetItemEntry Randomizer_GetItemFromKnownCheck(RandomizerCheck, GetItemID originalId) {
     return VanillaItemEntry(static_cast<int16_t>(originalId));
 }

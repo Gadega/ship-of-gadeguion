@@ -51,6 +51,7 @@ int oot_ps3_tri_fast_enabled(void);
 int oot_ps3_trace_enabled(void);
 void oot_ps3_trace_set_enabled(int on);
 extern void (*volatile gOotPs3TraceTap)(const char* message); /* ps3_early_entry.c */
+u8 Entrance_GetIsEntranceDiscovered(u16 entranceIndex);          /* randomizer_entrance.c */
 unsigned oot_ps3_mod_count(void);                               /* shipwright_resource_ps3.cpp */
 uint16_t ResourceGetTexWidthByName(const char* name);
 uint16_t ResourceGetTexHeightByName(const char* name);
@@ -68,9 +69,10 @@ int gOotPs3TestActive;    /* other probes may log more while a test runs */
 
 /* ---- test table ---- */
 enum { TS_PLAIN, TS_GOHMA_FIGHT, TS_GOHMA_WARP, TS_DODONGO_FIGHT, TS_DUNGEON_KID, TS_TOUR };
-enum { PR_MASKS = 1, PR_FADE = 2, PR_WARP = 4, PR_FACE = 8, PR_MINIMAP = 16, PR_MEMORY = 32, PR_SWIM = 64, PR_MODS = 128 };
+enum { PR_MASKS = 1, PR_FADE = 2, PR_WARP = 4, PR_FACE = 8, PR_MINIMAP = 16, PR_MEMORY = 32, PR_SWIM = 64, PR_MODS = 128, PR_SWORD = 256 };
 enum { AT_MS, AT_CS };                       /* when: ms after the area loaded / cutscene frame */
-enum { ACT_SHOT, ACT_TELEPORT_WARP, ACT_STATE, ACT_END, ACT_PLACE_LINK, ACT_GPU_OFF, ACT_GPU_RESTORE, ACT_SHOT_ALT };
+enum { ACT_SHOT, ACT_TELEPORT_WARP, ACT_STATE, ACT_END, ACT_PLACE_LINK, ACT_GPU_OFF, ACT_GPU_RESTORE, ACT_SHOT_ALT,
+       ACT_PULL_SWORD };
 /* pixel check box for each screenshot: none, fixed box, around an actor, around Link */
 enum { PX_NONE, PX_BOX, PX_ACTOR, PX_LINK };
 typedef struct {
@@ -88,7 +90,7 @@ typedef struct {
     s8 age;
     u8 setup;
     s8 transitionIn;   /* fade into the area, -1 = the entrance's own */
-    u8 probes;
+    u16 probes;
     const char* watchTexture; /* renderer texture watch, NULL = none */
     Ps3TestStep steps[STEPS_MAX];
     f32 place[3];             /* ACT_PLACE_LINK target (where the scene's trigger is) */
@@ -143,10 +145,16 @@ static const Ps3TestCase kPs3TestList[] = {
       { { AT_MS, 1000, ACT_SHOT }, { AT_MS, 2500, ACT_STATE }, { AT_MS, 3000, ACT_SHOT }, { AT_MS, 4000, ACT_END } },
       { 0 }, PX_LINK, 0, { 0.08f } },
     { "Mods: test mod (USRDIR/mods/ps3-test-mod.o2r)", "mods",
-      "With the test mod installed the hearts must be BLUE and sharp (4x HD), and the N64 logo's text inverted.",
+      "With the test mod installed the full hearts must have thin dark STRIPES (4x HD), and the N64 logo's text inverted.",
       ENTR_KOKIRI_FOREST_0, 0, LINK_AGE_CHILD, TS_PLAIN, -1, PR_MODS, "gHeartFullTex",
-      { { AT_MS, 2000, ACT_SHOT }, { AT_MS, 4000, ACT_SHOT }, { AT_MS, 5000, ACT_END } },
+      { { AT_MS, 9000, ACT_SHOT }, { AT_MS, 12000, ACT_SHOT }, { AT_MS, 13000, ACT_END } } /* after Link's walk out of the house (HUD hidden) */,
       { 0 }, PX_BOX, 0, { 0.02f, 0.04f, 0.45f, 0.20f } /* top left: the hearts */ },
+    { "#16 Child Link pulls the Master Sword", "mastersword",
+      "Child Link takes the Master Sword: the game must NOT freeze; the sword cutscene must start.",
+      ENTR_TEMPLE_OF_TIME_ENTRANCE, 0, LINK_AGE_CHILD, TS_PLAIN, -1, PR_SWORD, NULL,
+      { { AT_MS, 1500, ACT_PULL_SWORD }, { AT_MS, 3000, ACT_SHOT }, { AT_MS, 6000, ACT_STATE },
+        { AT_MS, 6500, ACT_SHOT }, { AT_MS, 7000, ACT_END } },
+      { 0 }, PX_NONE, 0, { 0 } },
     { "#12/#13 Memory tour: 25 areas, then the minimap", "tour",
       "Visits many areas (~5 s each) like a long session. Watch for missing textures.",
       ENTR_KOKIRI_FOREST_0, 0, LINK_AGE_CHILD, TS_TOUR, -1, PR_MEMORY | PR_MINIMAP, "MinimapTex",
@@ -223,6 +231,7 @@ static struct {
     unsigned int warpDrawLines;
     unsigned int faceLines, faceClosed, faceAnimNonZero;
     unsigned int swimSamples, swimInWater, swimOnGround; /* PR_SWIM: first 2 s after arrival */
+    int swordPulled, swordFound, swordCs, swordTicksAfter; /* PR_SWORD */
     unsigned int errors, idsExhausted, memWarnings;
     unsigned int memLines, heapMinKb, heapMaxKb;
     unsigned int shotsOk, shotsFailed;
@@ -584,6 +593,18 @@ static void Verdict(char* out, unsigned int size) {
         else snprintf(part, sizeof(part), "FAIL: Link never in the water state (%u samples, %u on the ground)", sM.swimSamples, sM.swimOnGround);
         snprintf(out + strlen(out), size - strlen(out), "%s%s", out[0] ? " | " : "", part);
     }
+    if (t->probes & PR_SWORD) {
+        const int owned = CHECK_OWNED_EQUIP(EQUIP_TYPE_SWORD, EQUIP_INV_SWORD_MASTER) != 0;
+        const int found = Entrance_GetIsEntranceDiscovered(ENTR_HYRULE_FIELD_10) != 0;
+        if (!sM.swordFound) snprintf(part, sizeof(part), "NO DATA: no Master Sword pedestal (Bg_Toki_Swd) in the room");
+        else if (!sM.swordPulled) snprintf(part, sizeof(part), "NO DATA: the sword was never pulled");
+        else if (owned && found && sM.swordCs)
+            snprintf(part, sizeof(part), "PASS: no freeze (%d game updates after the pull), sword given, cutscene started, entrance marked", sM.swordTicksAfter);
+        else
+            snprintf(part, sizeof(part), "FAIL: game kept running (%d updates) but sword given=%d cutscene=%d entrance marked=%d",
+                     sM.swordTicksAfter, owned, sM.swordCs, found);
+        snprintf(out + strlen(out), size - strlen(out), "%s%s", out[0] ? " | " : "", part);
+    }
     if (t->probes & PR_MODS) {
         const unsigned int mods = oot_ps3_mod_count();
         const unsigned int w = ResourceGetTexWidthByName(PS3_TEST_MOD_HEART), h = ResourceGetTexHeightByName(PS3_TEST_MOD_HEART);
@@ -595,8 +616,8 @@ static void Verdict(char* out, unsigned int size) {
                       w, h, (double)hs, (double)vs);
         snprintf(out + strlen(out), size - strlen(out), "%s%s", out[0] ? " | " : "", part);
         if (sM.px[0]) {
-            snprintf(part, sizeof(part), "screen: hearts box up to %u%% cyan/blue%s", sM.pxMaxCyanBlue[0],
-                     mods && sM.pxMaxCyanBlue[0] < 2 ? " - HEARTS NOT BLUE ON SCREEN" : "");
+            snprintf(part, sizeof(part), "screen: hearts box up to %u%% reddish%s (look for the stripes in the shots)",
+                     sM.pxMaxRed[0], sM.pxMaxRed[0] < 2 ? " - NO HEARTS ON SCREEN?" : "");
             snprintf(out + strlen(out), size - strlen(out), " | %s", part);
         }
     }
@@ -769,6 +790,31 @@ static void PlaceLink(PlayState* play, const f32* pos) {
     Report("  action: Link placed at (%.0f,%.0f,%.0f)", (double)pos[0], (double)pos[1], (double)pos[2]);
 }
 
+/* #16: exactly what pressing A at the pedestal does. Link stands in front of the sword,
+ * the pedestal's "has a parent" check sees Link holding it, and its next update runs
+ * Item_Give + the cutscene + Entrance_SetEntranceDiscovered (the call that froze). */
+static void PullSword(PlayState* play) {
+    Actor* sword = FindActor(play, ACTOR_BG_TOKI_SWD);
+    Player* link = GET_PLAYER(play);
+    const u16 entr = ENTR_HYRULE_FIELD_10;
+    if (sword == NULL || link == NULL) {
+        Report("  action: pull the Master Sword: NO PEDESTAL ACTOR in the room");
+        return;
+    }
+    sM.swordFound = 1;
+    /* not discovered yet, so the override-table loop really runs */
+    gSaveContext.ship.stats.entrancesDiscovered[entr / 32] &= ~(1U << (entr % 32));
+    link->actor.world.pos.x = sword->world.pos.x;
+    link->actor.world.pos.y = sword->world.pos.y + 2.0f; /* floor ~70, sword at ~68 */
+    link->actor.world.pos.z = sword->world.pos.z + 40.0f;
+    link->actor.prevPos = link->actor.world.pos;
+    link->actor.shape.rot.y = link->actor.world.rot.y = link->yaw = Math_Vec3f_Yaw(&link->actor.world.pos, &sword->world.pos);
+    sword->parent = &link->actor;
+    sM.swordPulled = 1;
+    Report("  action: Master Sword pulled (pedestal at %.0f,%.0f,%.0f)", (double)sword->world.pos.x,
+           (double)sword->world.pos.y, (double)sword->world.pos.z);
+}
+
 /* Puts Link in front of the blue warp, facing it, outside its pull radius. */
 static void TeleportToWarp(PlayState* play) {
     Actor* warp = FindActor(play, ACTOR_DOOR_WARP1);
@@ -848,9 +894,78 @@ static void TourTick(PlayState* play) {
 }
 
 /* Every game update (play == NULL outside gameplay). */
+/* ---- autotest (no controller: RPCS3 runs driven from the PC) ----
+ * USRDIR/autotest exists -> 8 s after boot the test run starts by itself: every test, or
+ * only the slugs listed in the file ("mods bluewarp ..."). When it is done the run folder
+ * is written to USRDIR/tests/autotest_done and the game quits. */
+#define PS3_AUTOTEST_FILE USRDIR "/autotest"
+#define PS3_AUTOTEST_DONE USRDIR "/tests/autotest_done"
+static int sAuto = -1;
+static unsigned long long sAutoT0, sAutoQuitAt;
+static int sAutoStarted;
+void oot_ps3_request_exit(void); /* ps3_early_entry.c */
+
+static void AutotestTick(unsigned long long now) {
+    if (sAuto < 0) {
+        FILE* f = fopen(PS3_AUTOTEST_FILE, "rb");
+        sAuto = f != NULL;
+        if (f != NULL) fclose(f);
+        if (sAuto) {
+            remove(PS3_AUTOTEST_DONE);
+            oot_ps3_early_trace("trace: autotest: USRDIR/autotest found, the test run starts in 8 s");
+        }
+        sAutoT0 = now;
+    }
+    if (!sAuto) return;
+    if (!sAutoStarted && now - sAutoT0 > 8000000ULL && sRunState == RS_IDLE) {
+        char text[400] = "";
+        int list[32], count = 0, i;
+        FILE* f = fopen(PS3_AUTOTEST_FILE, "rb");
+        if (f != NULL) {
+            const size_t n = fread(text, 1, sizeof(text) - 1, f);
+            text[n] = '\0';
+            fclose(f);
+        }
+        for (i = 0; i < PS3_TEST_COUNT && count < 32; ++i) {
+            const char* slug = kPs3TestList[i].slug;
+            const char* hit = strstr(text, slug);
+            const size_t len = strlen(slug);
+            /* whole words only ("mods" must not match "modsX") */
+            while (hit != NULL && ((hit != text && hit[-1] > ' ') || (hit[len] > ' ')))
+                hit = strstr(hit + 1, slug);
+            if (hit != NULL) list[count++] = i;
+        }
+        sAutoStarted = 1;
+        if (count == 0) {
+            oot_ps3_early_trace("trace: autotest: running ALL tests");
+            oot_ps3_debug_run_all_tests();
+        } else {
+            char line[96];
+            snprintf(line, sizeof(line), "trace: autotest: running %d listed tests", count);
+            oot_ps3_early_trace(line);
+            StartRun(list, count, 1);
+        }
+    }
+    if (sAutoStarted && sAutoQuitAt == 0 && sRunState == RS_IDLE) {
+        FILE* f = fopen(PS3_AUTOTEST_DONE, "wb");
+        if (f != NULL) {
+            fprintf(f, "%s\n", sRunDir);
+            fclose(f);
+        }
+        oot_ps3_early_trace("trace: autotest: finished, quitting in 3 s");
+        sAutoQuitAt = now + 3000000ULL; /* screenshots / report writes finish first */
+    }
+    if (sAutoQuitAt != 0 && now > sAutoQuitAt) {
+        sAutoQuitAt = ~0ULL;
+        oot_ps3_request_exit();
+    }
+}
+
 void Ps3Test_Tick(PlayState* play) {
     const Ps3TestCase* t;
-    const unsigned long long now = oot_ps3_microseconds_now();
+    unsigned long long now;
+    AutotestTick(oot_ps3_microseconds_now());
+    now = oot_ps3_microseconds_now(); /* after a run AutotestTick may have just started */
     if (sRunState == RS_IDLE || sCur < 0) return;
     t = &kPs3TestList[sCur];
     if (sRunState == RS_QUEUED) {
@@ -865,6 +980,10 @@ void Ps3Test_Tick(PlayState* play) {
             if (link->stateFlags1 & PLAYER_STATE1_IN_WATER) ++sM.swimInWater;
             if (link->actor.bgCheckFlags & 1) ++sM.swimOnGround;
         }
+    }
+    if ((t->probes & PR_SWORD) && sM.swordPulled) {
+        ++sM.swordTicksAfter;
+        if (play->csCtx.state != CS_STATE_IDLE) sM.swordCs = 1;
     }
     if (t->setup == TS_TOUR) {
         TourTick(play);
@@ -910,6 +1029,7 @@ void Ps3Test_Tick(PlayState* play) {
                 break;
             case ACT_TELEPORT_WARP: TeleportToWarp(play); break;
             case ACT_PLACE_LINK: PlaceLink(play, t->place); break;
+            case ACT_PULL_SWORD: PullSword(play); break;
             case ACT_STATE: LogState(play, "step"); break;
             case ACT_END: LogState(play, "end"); EndTest("script done"); return;
         }

@@ -976,7 +976,13 @@ void Save_LoadFile(void) {
     const int slot = gSaveContext.fileNum;
     TraceSave("load", slot, ReadSlot(slot, &gSaveContext));
 }
+extern "C" int gOotPs3TestActive; /* ps3_test_runner.c */
 void Save_SaveFile(void) {
+    /* A debug-menu test changes items/flags/age: never write that into the player's file. */
+    if (gOotPs3TestActive) {
+        oot_ps3_early_trace("trace: savedata save skipped (a test is running)");
+        return;
+    }
     Ps3SaveWaitLoaded();
     const int slot = gSaveContext.fileNum;
     const bool ok = WriteSlot(slot, gSaveContext);
